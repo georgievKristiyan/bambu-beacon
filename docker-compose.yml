@@ -1,0 +1,14 @@
+services:
+  bambu-beacon:
+    build: .
+    container_name: bambu-beacon
+    network_mode: host   # reach Bambu Studio on 127.0.0.1 and hear printers on the LAN
+    restart: unless-stopped
+    user: "${BEACON_UID:-1000}:${BEACON_GID:-1000}"   # must own ~/.bambu-beacon
+    env_file:
+      - path: .env       # optional; imported once, when no printers are saved yet
+        required: false
+    volumes:
+      # Saved printers, shared with standalone runs. Create the folder first, or Docker
+      # makes it owned by root. "z" lets the container in under SELinux.
+      - ${HOME}/.bambu-beacon:/data:z

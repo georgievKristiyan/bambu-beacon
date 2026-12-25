@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bambu printers</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: light-dark(#f4f5f3, #161816); --panel: light-dark(#fff, #1f221f);
+  --text: light-dark(#1c211d, #e6e9e5); --muted: light-dark(#5d665f, #9aa39b);
+  --line: light-dark(#dcdfda, #343934); --accent: light-dark(#0b7a34, #4cc777);
+  --on-accent: light-dark(#fff, #0c1a10); --bad: light-dark(#b3261e, #ff9a90); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 24px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 36px 0 10px; }
+h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.row { display: flex; gap: 16px; align-items: center; padding: 14px 16px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row > div:first-child { flex: 1; min-width: 0; }
+.facts { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.live { font-size: 14px; margin-top: 4px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.head { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin: 36px 0 10px; }
+.head h2 { margin: 0; }
+.empty { padding: 16px; color: var(--muted); }
+button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#add { padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
+label { display: block; font-size: 14px; font-weight: 600; }
+label span { font-weight: 400; color: var(--muted); }
+input, select { font: inherit; font-weight: 400; width: 100%; margin-top: 4px; padding: 7px 10px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+#scan { display: flex; gap: 8px; }
+#scan input { width: 170px; margin: 0; background: var(--panel); }
+.wide { grid-column: 1 / -1; }
+.submit { display: flex; gap: 14px; align-items: center; }
+.bad { color: var(--bad); }
+@media (max-width: 520px) { #add { grid-template-columns: 1fr; } .head { flex-wrap: wrap; } .row { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bambu printers</h1>
+  <p class="muted">Printers saved here appear in Bambu Studio on this computer, even from another network, while they are switched on.</p>
+  <p class="bad" id="offline" role="alert" hidden>Lost contact with the beacon service. Retrying.</p>
+
+  <h2>Saved</h2>
+  <div class="panel" id="saved"><p class="empty">Loading</p></div>
+
+  <div class="head">
+    <h2>Found printers</h2>
+    <form id="scan">
+      <input name="subnet" aria-label="Subnet to scan" placeholder="This network" autocomplete="off" title="A subnet such as 192.168.1.0/24. Leave empty to scan this network.">
+      <button>Scan</button>
+    </form>
+  </div>
+  <div class="panel" id="found"></div>
+  <p id="scan-result" role="status" style="margin-top:6px"></p>
+  <p class="facts" id="networks" style="margin-top:6px"></p>
+
+  <h2 id="manual">Add by IP address</h2>
+  <form class="panel" id="add">
+    <label>IP address<input name="ip" required inputmode="decimal" autocomplete="off" placeholder="192.168.1.50"></label>
+    <label>Access code<input name="access_code" type="password" required autocomplete="off"></label>
+    <label>Name <span>(optional)</span><input name="name" maxlength="64" autocomplete="off"></label>
+    <label>Model<select name="model"><option value="">Detect automatically</option></select></label>
+    <p class="wide facts">The access code is on the printer's screen, in its network settings. The serial number and firmware are read from the printer.</p>
+    <div class="wide submit"><button class="primary">Connect and save</button><span id="result" role="status"></span></div>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const form = $("add");
+let scanned = [], state = null, drawn = "";
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(Boolean));
+  return node;
+}
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+function say(text, bad = false) {
+  $("result").textContent = text;
+  $("result").className = bad ? "bad" : "";
+}
+
+function fillForm(p) {
+  form.reset();
+  form.ip.value = p.ip;
+  form.name.value = p.name || "";
+  say("");
+  $("manual").scrollIntoView({ behavior: "smooth" });
+  form.access_code.focus({ preventScroll: true });
+}
+
+function liveText(p) {
+  const s = p.session;
+  if (!p.online && !(s && s.connected) && !(s && s.error.includes("access code")))
+    return el("p", { className: "live bad", textContent: "Not reachable, so not announced to Bambu Studio" });
+  if (!s) return null;
+  if (!s.connected) return el("p", { className: "live " + (s.error ? "bad" : "muted"), textContent: s.error || "Connecting" });
+  const v = s.live, parts = [];
+  const names = { IDLE: "Idle", RUNNING: "Printing", PAUSE: "Paused", FINISH: "Finished", FAILED: "Failed", PREPARE: "Preparing", SLICING: "Slicing" };
+  parts.push(names[v.gcode_state] || v.gcode_state || "Connected");
+  if (v.gcode_state === "RUNNING" || v.gcode_state === "PAUSE") {
+    if (v.subtask_name) parts[0] += " " + v.subtask_name;
+    if (v.mc_percent != null) parts.push(v.mc_percent + "%");
+    if (v.mc_remaining_time) parts.push(v.mc_remaining_time + " min left");
+  }
+  if (v.nozzle_temper != null) parts.push("nozzle " + Math.round(v.nozzle_temper) + " °C");
+  if (v.bed_temper != null) parts.push("bed " + Math.round(v.bed_temper) + " °C");
+  return el("p", { className: "live", textContent: parts.join(", ") });
+}
+
+function row(p, live, ...buttons) {
+  const facts = [p.model_name, p.ip, p.serial, p.firmware && "firmware " + p.firmware].filter(Boolean).join("  ·  ");
+  return el("div", { className: "row" },
+    el("div", {}, el("h3", { textContent: p.name || p.model_name }), el("p", { className: "facts", textContent: facts }), live),
+    el("div", { className: "actions" }, ...buttons));
+}
+
+function button(text, onclick, className = "") {
+  return el("button", { type: "button", textContent: text, onclick, className });
+}
+
+function draw() {
+  const snapshot = JSON.stringify([state, scanned]);
+  if (snapshot === drawn) return;  // keep focus and selection when nothing changed
+  drawn = snapshot;
+
+  $("saved").replaceChildren(...(state.printers.length ? state.printers.map(p => row(
+    state.nearby.includes(p.serial) ? { ...p, ip: p.ip + " (on this network)" } : p,
+    liveText(p),
+    (!p.session || p.session.error) && button(p.session ? "Update code" : "Add access code", () => fillForm(p)),
+    button("Remove", async () => {
+      if (!confirm(`Remove ${p.name}? Bambu Studio will stop seeing it through this beacon.`)) return;
+      try { await api("DELETE", "/api/printers/" + p.serial); } catch (e) { alert(e.message); }
+      refresh();
+    }))) : [el("p", { className: "empty", textContent: "No printers yet. Add one below." })]));
+
+  const known = new Set([...state.printers, ...state.discovered].map(p => p.serial));
+  const rows = [
+    ...state.discovered.map(p => row(p, null, button("Add", async () => {
+      try { await api("POST", "/api/discovered", { serial: p.serial }); } catch (e) { alert(e.message); }
+      refresh();
+    }, "primary"))),
+    ...scanned.filter(p => !known.has(p.serial)).map(p => row(p, null, button("Enter access code", () => fillForm(p)))),
+  ];
+  $("found").replaceChildren(...(rows.length ? rows : [el("p", { className: "empty",
+    textContent: "No new printers here. Listening, so any that announce themselves will show up." })]));
+  $("networks").textContent = state.networks.length
+    ? "This computer is at " + state.networks.join(" and ") + ". To find a printer on a different network, enter its subnet (such as 192.168.1.0/24) and scan."
+    : "This computer is not connected to a network.";
+
+  if (form.model.length === 1)
+    for (const [code, name] of Object.entries(state.models)) form.model.add(new Option(name, code));
+}
+
+async function refresh() {
+  try { state = await api("GET", "/api/state"); $("offline").hidden = true; }
+  catch { $("offline").hidden = false; return; }
+  draw();
+}
+
+$("scan").onsubmit = async e => {
+  e.preventDefault();
+  const b = $("scan").querySelector("button"), out = $("scan-result");
+  b.disabled = true; b.textContent = "Scanning"; out.textContent = ""; out.className = "";
+  try {
+    scanned = (await api("POST", "/api/scan", { subnet: $("scan").subnet.value })).found;
+    await refresh();
+    const saved = scanned.filter(p => state.printers.some(q => q.serial === p.serial)).length;
+    out.textContent = `Scan found ${scanned.length} printer${scanned.length === 1 ? "" : "s"}`
+      + (saved ? `, ${saved} already saved.` : ".");
+  } catch (err) { out.textContent = err.message; out.className = "bad"; }
+  b.disabled = false; b.textContent = "Scan";
+};
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  const b = form.querySelector("button");
+  b.disabled = true; say("Connecting to the printer");
+  try {
+    await api("POST", "/api/printers", Object.fromEntries(new FormData(form)));
+    form.reset(); say("Saved. It will appear in Bambu Studio within a few seconds.");
+  } catch (err) { say(err.message, true); }
+  b.disabled = false;
+  refresh();
+};
+
+(async function poll() { await refresh(); setTimeout(poll, 2000); })();
+</script>
+</body>
+</html>
